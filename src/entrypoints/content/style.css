@@ -51,11 +51,17 @@
  */
 .bubble-prose {
   line-break: strict;
+  overflow-wrap: anywhere;
   text-spacing-trim: trim-start;
   text-autospace: normal;
   text-wrap: pretty;
   text-align: start;
   line-height: 1.47;
+}
+
+.bubble-prose code {
+  text-autospace: no-autospace;
+  text-spacing-trim: space-all;
 }
 
 .bubble-prose:lang(zh) {
