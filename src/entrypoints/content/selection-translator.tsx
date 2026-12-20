@@ -6,7 +6,6 @@ import { getDocumentLanguage, resolveLanguageCode } from "@/utils/languages"
 import { DEFAULT_SETTINGS, settingsItem, type NanoglossSettings } from "@/utils/storage"
 import { isDarkTheme } from "@/utils/theme"
 import { createSelectionTranslationController } from "@/utils/translation-controller"
-import { destroyTranslators } from "@/utils/translator"
 import { readSelection, type SelectionSnapshot } from "./selection"
 import { BUBBLE_MAX_WIDTH, BUBBLE_WIDTH_RATIO, bubbleWidthFor, SelectionBubble } from "./selection-bubble"
 
@@ -119,6 +118,7 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
   function ensureUi(): Promise<ShadowRootContentScriptUi<Root>> {
     uiCreation ??= createShadowRootUi(ctx, {
       name: "nanogloss-bubble",
+      mode: "closed",
       position: "inline",
       anchor: "body",
       css: options.bubbleCss,
@@ -137,10 +137,16 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
       onRemove(root) {
         root?.unmount()
       },
-    }).then((created) => {
-      ui = created
-      return created
     })
+      .then((created) => {
+        ui = created
+        return created
+      })
+      .catch((error) => {
+        // Never pin a rejected promise: a transient mount error must not wedge the page permanently.
+        uiCreation = null
+        throw error
+      })
     return uiCreation
   }
 
@@ -165,6 +171,14 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
     }
   }
 
+  /** Ends an in-progress pointer gesture when focus is lost or native drag takes over. */
+  function cancelGesture() {
+    clearLongPressTimer()
+    pointerDown = false
+    altLatched = false
+    longPressTriggered = false
+  }
+
   /** Counts dismissals, so a trigger that was waiting for the UI can tell it was dismissed meanwhile. */
   let dismissals = 0
 
@@ -173,6 +187,12 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
     dismissals++
     clearLongPressTimer()
     longPressTriggered = false
+    const hasActiveWork = ui?.mounted !== undefined
+      || controller.getSnapshot().state.status !== "idle"
+      || gestureStart !== null
+    if (!hasActiveWork) {
+      return
+    }
     unmountUi()
     controller.cancel()
     gestureStart = null
@@ -180,7 +200,7 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
     // Chrome limits how many translators can exist at once, so release ours as soon as
     // the bubble is dismissed. Re-creating one is cheap once the language pack is on disk.
     // A language pack still downloading finishes first (see `destroyTranslators`).
-    void destroyTranslators()
+    void controller.releaseTranslators()
   }
 
   /**
@@ -283,8 +303,16 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
     const dismissalsBefore = dismissals
     gestureStart = performance.now()
     modelStarted = false
-    const bubble = await ensureUi()
-    if (dismissals !== dismissalsBefore) {
+    let bubble: ShadowRootContentScriptUi<Root>
+    try {
+      bubble = await ensureUi()
+    }
+    catch {
+      gestureStart = null
+      return false
+    }
+    if (ctx.isInvalid || dismissals !== dismissalsBefore) {
+      gestureStart = null
       return false
     }
 
@@ -296,7 +324,8 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
       documentLanguage: getDocumentLanguage(),
       targetLanguage,
     })
-    if (!shouldShow) {
+    if (!shouldShow || ctx.isInvalid || dismissals !== dismissalsBefore) {
+      gestureStart = null
       return false
     }
 
@@ -362,7 +391,7 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
   }
 
   ctx.addEventListener(document, "mousedown", (event) => {
-    if (event.button !== 0) {
+    if (!event.isTrusted || event.button !== 0) {
       return
     }
     // Every gesture starts with a press, so this is where a host's override is picked up.
@@ -402,6 +431,9 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
   })
 
   ctx.addEventListener(document, "mouseup", (event) => {
+    if (!event.isTrusted || event.button !== 0) {
+      return
+    }
     // A host's own buttons swallow the press but not the release (React Aria stops the first
     // only), and the earlier selection is still in place: a release without its press is not a
     // selection gesture. Only for a host: on a web page the press can be hidden by the page
@@ -428,6 +460,9 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
 
     // The selection is finalised right before mouseup, but give the page one tick.
     window.setTimeout(() => {
+      if (ctx.isInvalid) {
+        return
+      }
       const selection = readScopedSelection()
       if (!selection) {
         hide()
@@ -438,7 +473,19 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
     }, 0)
   })
 
+  ctx.addEventListener(document, "dragstart", cancelGesture)
+  ctx.addEventListener(document, "pointercancel", cancelGesture)
+  ctx.addEventListener(window, "blur", cancelGesture)
+  ctx.addEventListener(document, "visibilitychange", () => {
+    if (document.hidden) {
+      cancelGesture()
+    }
+  })
+
   ctx.addEventListener(document, "keydown", (event) => {
+    if (!event.isTrusted) {
+      return
+    }
     if (event.key === "Escape") {
       hide()
       return
@@ -457,7 +504,11 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
     unwatchSettings()
     unsubscribeTiming()
     clearLongPressTimer()
-    void destroyTranslators()
+    if (followFrame !== null) {
+      window.cancelAnimationFrame(followFrame)
+      followFrame = null
+    }
+    void controller.releaseTranslators()
   })
 
   return hide

@@ -2,8 +2,8 @@ import ArrowRight from "@gravity-ui/icons/ArrowRight"
 import Check from "@gravity-ui/icons/Check"
 import Copy from "@gravity-ui/icons/Copy"
 import Xmark from "@gravity-ui/icons/Xmark"
-import { Alert, Button, Card, Chip, Spinner, TextArea, Typography } from "@heroui/react"
-import { useState, useSyncExternalStore } from "react"
+import { Alert, Button, Card, Chip, ProgressBar, Spinner, TextArea, Typography } from "@heroui/react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { t, type MessageKey } from "@/utils/i18n"
 import { getLanguageLabel, resolveLanguageCode } from "@/utils/languages"
 import type { NanoglossSettings } from "@/utils/storage"
@@ -28,8 +28,19 @@ const SAMPLE_KEYS: readonly MessageKey[] = [
 export function TranslationPlayground({ settings, onNavigateToPacks }: TranslationPlaygroundProps) {
   const [inputText, setInputText] = useState("")
   const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [controller] = useState(() => createSelectionTranslationController())
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) {
+        clearTimeout(copyTimer.current)
+      }
+      controller.cancel()
+      void controller.releaseTranslators()
+    }
+  }, [controller])
 
   const targetCode = resolveLanguageCode(settings.targetLanguage) ?? "en"
   const { state } = snapshot
@@ -60,7 +71,13 @@ export function TranslationPlayground({ settings, onNavigateToPacks }: Translati
       return
     }
     setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    if (copyTimer.current !== null) {
+      clearTimeout(copyTimer.current)
+    }
+    copyTimer.current = setTimeout(() => {
+      copyTimer.current = null
+      setCopied(false)
+    }, 2000)
   }
 
   return (
@@ -174,6 +191,46 @@ export function TranslationPlayground({ settings, onNavigateToPacks }: Translati
               )}
             </Alert.Content>
           </Alert>
+        )}
+
+        {state.status === "downloading" && (
+          <Card variant="secondary" className="motion-enter gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <Typography.Paragraph size="sm" weight="medium">
+                {t("bubbleDownloadingTitle")}
+              </Typography.Paragraph>
+              {state.percent > 0 && (
+                <span className="text-xs text-muted tabular-nums">{state.percent}%</span>
+              )}
+            </div>
+            <ProgressBar
+              aria-label={t("bubbleDownloadingAria")}
+              color="accent"
+              size="sm"
+              value={state.percent}
+              isIndeterminate={state.percent === 0}
+            >
+              <ProgressBar.Track>
+                <ProgressBar.Fill />
+              </ProgressBar.Track>
+            </ProgressBar>
+            <Typography.Paragraph size="xs" color="muted">
+              {t("bubbleDownloadingNote")}
+            </Typography.Paragraph>
+          </Card>
+        )}
+
+        {state.status === "translating" && state.partial && snapshot.sourceLanguage && (
+          <Card variant="secondary" className="motion-enter gap-2">
+            <div className="flex items-center gap-1.5 border-b border-separator pb-2.5 text-muted">
+              <Chip size="sm">{getLanguageLabel(snapshot.sourceLanguage)}</Chip>
+              <ArrowRight width={12} height={12} />
+              <Chip size="sm">{getLanguageLabel(snapshot.targetLanguage)}</Chip>
+            </div>
+            <Typography.Paragraph size="sm" className="pt-1 whitespace-pre-wrap select-text">
+              {state.partial}
+            </Typography.Paragraph>
+          </Card>
         )}
 
         {state.status === "done" && snapshot.sourceLanguage && (

@@ -1,7 +1,7 @@
 import type { NanoglossSettings } from "@/utils/storage"
 import Check from "@gravity-ui/icons/Check"
 import { Button, Card, Chip, ProgressBar, Spinner, Typography } from "@heroui/react"
-import type { RefObject } from "react"
+import { useMemo, type RefObject } from "react"
 import { t } from "@/utils/i18n"
 import { getLanguageLabel, resolveLanguageCode } from "@/utils/languages"
 import { PackRow, useLanguagePacks } from "../options/language-packs"
@@ -17,7 +17,12 @@ export function LanguagesCard({ ref, settings, onChange }: {
   onChange: (patch: Partial<NanoglossSettings>) => void
 }) {
   const target = resolveLanguageCode(settings.targetLanguage) ?? "en"
-  const packs = useLanguagePacks({ targetLanguage: target, selectedSourceLanguage: settings.sourceLanguage })
+  const probedCodes = useMemo(() => [target], [target])
+  const packs = useLanguagePacks({
+    targetLanguage: target,
+    selectedSourceLanguage: settings.sourceLanguage,
+    codes: probedCodes,
+  })
   const row = packs.rows[target]
   const status = row?.status ?? "checking"
   const size = t("packApproximateSize")

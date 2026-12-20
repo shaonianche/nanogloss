@@ -42,7 +42,38 @@ export interface TranslationRun {
  */
 const INLINE_LITERAL_PATTERN = /https?:\/\/[^\s<>"'`]+|\{\{[^{}\n]{1,64}\}\}|\$\{[^{}\n]{1,64}\}|__MSG_[A-Za-z0-9_]+__|\{\d+\}|(?<![A-Za-z0-9_])%(?:[sdif]|\.\d+f)(?![A-Za-z0-9_])/g
 
-const TRAILING_URL_PUNCTUATION = /[.,;:!?)\]}]+$/
+const TRAILING_SENTENCE_PUNCTUATION = /[.,;:!?]/
+const CLOSING_TO_OPENING: Record<string, string> = { ")": "(", "]": "[", "}": "{" }
+
+/**
+ * Strips trailing sentence punctuation from a matched URL while keeping balanced closing
+ * brackets that belong to the URL itself (e.g. Wikipedia links ending in `_(mathematics)`).
+ */
+function stripTrailingUrlPunctuation(url: string): string {
+  let end = url.length
+  while (end > 0) {
+    const last = url[end - 1]!
+    if (TRAILING_SENTENCE_PUNCTUATION.test(last)) {
+      end -= 1
+      continue
+    }
+    const opening = CLOSING_TO_OPENING[last]
+    if (opening) {
+      let opens = 0
+      let closes = 0
+      for (let i = 0; i < end; i += 1) {
+        if (url[i] === opening) opens += 1
+        else if (url[i] === last) closes += 1
+      }
+      if (closes > opens) {
+        end -= 1
+        continue
+      }
+    }
+    break
+  }
+  return url.slice(0, end)
+}
 
 /**
  * Splits high-confidence URLs and template variables out of `text` segments into
@@ -64,7 +95,7 @@ export function extractInlineLiterals(segments: SelectionSegment[]): SelectionSe
 
       // Strip trailing sentence punctuation from URLs (e.g. "See https://example.com.").
       if (matched.startsWith("http://") || matched.startsWith("https://")) {
-        matched = matched.replace(TRAILING_URL_PUNCTUATION, "")
+        matched = stripTrailingUrlPunctuation(matched)
       }
 
       if (matched.length === 0) {

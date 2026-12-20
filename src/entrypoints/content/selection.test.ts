@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest"
 import type { SelectionSegment } from "@/utils/segments"
 import { translatableText } from "@/utils/segments"
-import { readSelection } from "./selection"
+import { MAX_SELECTION_CHARACTERS, readSelection } from "./selection"
 
 /**
  * jsdom has no layout, so a range has no box and `readSelection` would treat every selection as
@@ -62,6 +62,28 @@ describe("readSelection", () => {
         { kind: "text", text: "Run " },
         { kind: "inline-code", text: "pnpm build" },
         { kind: "text", text: " to build the extension." },
+      ],
+    },
+    {
+      name: "keeps inline code wrapped in inline elements as inline-code rather than block code",
+      html: '<p>Call <a href="/docs"><code>foo()</code></a> with <strong><code>--flag</code></strong> or <span><code>-f</code></span>.</p>',
+      expected: [
+        { kind: "text", text: "Call " },
+        { kind: "inline-code", text: "foo()" },
+        { kind: "text", text: " with " },
+        { kind: "inline-code", text: "--flag" },
+        { kind: "text", text: " or " },
+        { kind: "inline-code", text: "-f" },
+        { kind: "text", text: "." },
+      ],
+    },
+    {
+      name: "keeps inline code inside table cells as inline-code alongside prose columns",
+      html: "<table><tr><td><code>GET</code></td><td>Fetches a resource.</td></tr></table>",
+      selector: "tr",
+      expected: [
+        { kind: "inline-code", text: "GET" },
+        { kind: "text", text: "\nFetches a resource." },
       ],
     },
     {
@@ -176,6 +198,30 @@ describe("readSelection", () => {
 
   it("ignores selections inside plaintext-only editable regions", () => {
     expect(readFixture('<div contenteditable="plaintext-only">Hello there</div>', "div", 1)).toBeNull()
+  })
+
+  it("ignores case-insensitive contenteditable regions while allowing nested contenteditable=false text", () => {
+    expect(readFixture('<div contenteditable="TRUE">Hello there</div>', "div", 1)).toBeNull()
+    expect(readFixture('<div contenteditable="true"><span contenteditable="false">Readable quote</span></div>', "span", 1)).toEqual([
+      { kind: "text", text: "Readable quote" },
+    ])
+  })
+
+  it("keeps <br> inside inline protected spans as one inline-literal segment", () => {
+    expect(readFixture('<p>Keep <span translate="no">LineA<br>LineB</span> verbatim.</p>', "p", 1)).toEqual([
+      { kind: "text", text: "Keep " },
+      { kind: "inline-literal", text: "LineA\nLineB" },
+      { kind: "text", text: " verbatim." },
+    ])
+  })
+
+  it("returns nothing when only a bare URL or template variable is selected", () => {
+    expect(readFixture("<p>https://example.com/docs</p>", "p", 1)).toBeNull()
+    expect(readFixture("<p>{{userName}}</p>", "p", 1)).toBeNull()
+  })
+
+  it("returns nothing when the selection exceeds the maximum character cap", () => {
+    expect(readFixture(`<p>${"a".repeat(MAX_SELECTION_CHARACTERS + 1)}</p>`, "p", 1)).toBeNull()
   })
 
   it("ignores a selection that ends inside an editable region", () => {

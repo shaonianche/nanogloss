@@ -66,7 +66,7 @@ The first translation for a new language downloads a ~76 MB language pack throug
 - Chrome blocks extensions on internal `chrome://` pages and the Chrome Web Store, so selections there cannot be translated.
 - Chrome exposes the Translator API only to top-level documents and same-origin iframes by default; cross-origin iframes require `allow="translator"` from the embedding page.
 - Selections inside form fields and editable elements are ignored.
-- Only block-level code (`<pre>` and code-only blocks) is kept verbatim. Inline `<code>` inside a sentence is sent with the sentence so the translator receives complete grammar, which means identifiers or strings inside inline code may change.
+- Block-level code (`<pre>` and code-only blocks) is kept verbatim outside the translator. Inline `<code>`, `<kbd>`, `<samp>`, `<var>`, URLs, and template variables inside a sentence are protected with placeholders during translation and restored afterwards; if Chrome's model drops or alters a placeholder, NanoGloss falls back to translating the unmasked sentence so raw markers never leak.
 - To prevent site fingerprinting, Chrome tracks language-pack readiness per origin: a pack downloaded on a web page is already on disk, but may not appear under **Ready language packs** on the Settings page until Settings uses that language too.
 - A first language-pack download occasionally fails in Chrome; clicking **Try again** in the bubble or Settings usually succeeds.
 - `chrome://on-device-translation-internals/`, linked from System Status, renders blank in some Chrome releases.

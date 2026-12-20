@@ -178,7 +178,7 @@ export function Tour({ steps, index, onIndexChange, onClose }: TourProps) {
     const from = window.scrollY
     // Clamped to what the page can scroll: aiming past the end would spend the whole curve on a
     // distance the page only covers the first part of, and stop dead when it runs out.
-    const maxScroll = document.documentElement.scrollHeight - window.innerHeight
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
     const to = Math.min(maxScroll, Math.max(0, top - Math.max(0, (window.innerHeight - (bottom - top)) / 2)))
     if (Math.abs(to - from) < 1) {
       return

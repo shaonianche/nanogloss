@@ -4,3 +4,9 @@ allowBuilds:
 # pnpm 11 fails the install when a dependency's build script was skipped
 # (`ERR_PNPM_IGNORED_BUILDS`). Keep the old warning-only behaviour.
 strictDepBuilds: false
+# Pin patched transitive devDependencies for known security advisories.
+overrides:
+  cross-spawn: ">=7.1.1"
+  node-forge: ">=1.4.4"
+  semver: ">=7.8.6"
+  css-what@>=8.0.0 <8.1.0: ">=8.1.0"

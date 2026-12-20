@@ -10,7 +10,7 @@ import {
   type SelectionSegment,
   type TranslationRun,
 } from "./segments"
-import { detectLanguage, getBuiltInTranslatorApi, getTranslator, streamTranslation, toTranslatorFailure, type TranslatorFailureReason } from "./translator"
+import { destroyTranslators, detectLanguage, getBuiltInTranslatorApi, getTranslator, streamTranslation, toTranslatorFailure, type TranslatorFailureReason } from "./translator"
 
 export type TranslationState =
   /** Nothing requested yet: the controller's neutral state, before the first selection. */
@@ -63,6 +63,8 @@ export interface SelectionTranslationController {
   translate: () => void
   /** Hide the bubble and drop any in-flight result. */
   cancel: () => void
+  /** Release translator instances acquired by this controller. */
+  releaseTranslators: () => Promise<void>
 }
 
 const TRANSLATION_CACHE_LIMIT = 200
@@ -103,6 +105,7 @@ export function createSelectionTranslationController(): SelectionTranslationCont
     state: { status: "idle" },
   }
   const listeners = new Set<() => void>()
+  const translatorOwner = {}
   let requestId = 0
   /** Cancels the translation in flight, so the browser stops working on a result nobody reads. */
   let inFlight: AbortController | null = null
@@ -229,6 +232,7 @@ export function createSelectionTranslationController(): SelectionTranslationCont
       const translator = await getTranslator({
         sourceLanguage,
         targetLanguage,
+        owner: translatorOwner,
         onDownloadProgress: (percent) => {
           if (!isStale()) {
             set({ state: { status: "downloading", percent } })
@@ -332,6 +336,9 @@ export function createSelectionTranslationController(): SelectionTranslationCont
       requestId++
       abortInFlight()
       set({ segments: [], text: "", state: { status: "idle" } })
+    },
+    releaseTranslators() {
+      return destroyTranslators(translatorOwner)
     },
   }
 }
