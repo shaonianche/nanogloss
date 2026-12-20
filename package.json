@@ -51,13 +51,13 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
     "vitest": "^5.1.1",
-    "web-ext": "^10.8.0",
+    "web-ext": "^10.10.0",
     "wxt": "0.21.5"
   },
   "devEngines": {
     "runtime": {
       "name": "node",
-      "version": "26.10.0",
+      "version": "26.15.1",
       "onFail": "download"
     }
   }
