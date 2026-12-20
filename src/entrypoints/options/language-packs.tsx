@@ -36,9 +36,15 @@ export interface LanguagePacksState {
 export interface UseLanguagePacksOptions {
   targetLanguage: SupportedLanguageCode
   selectedSourceLanguage: string
+  /** Subset of language codes to probe; defaults to all supported languages. */
+  codes?: readonly SupportedLanguageCode[]
 }
 
-export function useLanguagePacks({ targetLanguage, selectedSourceLanguage }: UseLanguagePacksOptions): LanguagePacksState {
+export function useLanguagePacks({
+  targetLanguage,
+  selectedSourceLanguage,
+  codes = SUPPORTED_LANGUAGE_CODES,
+}: UseLanguagePacksOptions): LanguagePacksState {
   const [rows, setRows] = useState<Record<string, RowState>>({})
 
   const configuredSource = useMemo(() => {
@@ -53,6 +59,7 @@ export function useLanguagePacks({ targetLanguage, selectedSourceLanguage }: Use
   }, [])
 
   const generationRef = useRef(0)
+  const inFlightRef = useRef(new Set<SupportedLanguageCode>())
 
   /** Refreshes one row from Chrome, unless a generation bump made the answer stale. */
   const checkModel = useCallback(async (code: SupportedLanguageCode) => {
@@ -73,20 +80,22 @@ export function useLanguagePacks({ targetLanguage, selectedSourceLanguage }: Use
   }, [setRowUnlessDownloading])
 
   const refresh = useCallback(async (options?: { skip?: SupportedLanguageCode }) => {
-    const allCodes = SUPPORTED_LANGUAGE_CODES.filter(code => code !== options?.skip)
-    setRows(previous => {
+    const probedCodes = codes.filter(code => code !== options?.skip)
+    setRows((previous) => {
       const next = { ...previous }
-      for (const code of allCodes) {
+      for (const code of probedCodes) {
         if (code === "en") {
           next[code] = { status: "available" }
-        } else if (next[code]?.status !== "downloading") {
+        } else if (next[code] === undefined) {
+          // Keep already-known statuses in place while re-probing in the background so the
+          // ready list and its count do not flash empty on every refresh.
           next[code] = { status: "checking" }
         }
       }
       return next
     })
-    await Promise.all(allCodes.map(code => checkModel(code)))
-  }, [checkModel])
+    await Promise.all(probedCodes.map(code => checkModel(code)))
+  }, [checkModel, codes])
 
   // The first read of Chrome's pack state: the rows are filled from an external system, which
   // is what an effect is for. The lint rule cannot see that `refresh` only sets state to mark
@@ -97,21 +106,24 @@ export function useLanguagePacks({ targetLanguage, selectedSourceLanguage }: Use
   }, [refresh])
 
   const prepare = useCallback(async (code: SupportedLanguageCode) => {
-    if (code === "en") {
+    if (code === "en" || inFlightRef.current.has(code)) {
       return
     }
+    inFlightRef.current.add(code)
     setRows(previous => ({ ...previous, [code]: { status: "downloading", percent: 0 } }))
+    const owner = {}
 
     try {
       await getTranslator({
         sourceLanguage: "en",
         targetLanguage: code,
+        owner,
         onDownloadProgress: (percent) => {
           setRows(previous => ({ ...previous, [code]: { status: "downloading", percent } }))
         },
       })
-      // Waits for Chrome to mark the pair ready before it releases the translator.
-      await destroyTranslators()
+      // Waits for Chrome to mark this pair ready before releasing only this download's lease.
+      await destroyTranslators(owner)
       generationRef.current += 1
       // Do not assume success — ask Chrome. The settle wait can time out, and the
       // availability probe is the only signal for whether the pack is really ready.
@@ -126,12 +138,16 @@ export function useLanguagePacks({ targetLanguage, selectedSourceLanguage }: Use
       void refresh({ skip: code })
     }
     catch (error) {
+      await destroyTranslators(owner)
       const message = toTranslatorFailure(error, true).message
       setRows(previous => ({
         ...previous,
         [code]: { status: "error", message },
       }))
       setAnnouncement(t("packAnnouncementError", [getLanguageLabel(code), message]))
+    }
+    finally {
+      inFlightRef.current.delete(code)
     }
   }, [refresh])
 
@@ -231,7 +247,13 @@ export function LanguagePacks({ packs, className = "" }: LanguagePacksProps) {
       <ul className="flex flex-col">
         {downloadingCodes.map(code => (
           <PackRow key={code} code={code} packs={packs} subtitle={t("packDownloadingSubtitle")}>
-            <ProgressBar className="w-28" value={rows[code]?.percent ?? 0} color="accent" size="sm">
+            <ProgressBar
+              className="w-28"
+              value={rows[code]?.percent ?? 0}
+              color="accent"
+              size="sm"
+              aria-label={t("packDownloadingSubtitle")}
+            >
               <ProgressBar.Track>
                 <ProgressBar.Fill />
               </ProgressBar.Track>

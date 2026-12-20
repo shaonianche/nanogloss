@@ -64,7 +64,8 @@ export function LanguageSelects({ settings, packs, onChange, stacked = false }: 
               onChange({ targetLanguage: next })
 
               const code = resolveLanguageCode(next)
-              if (code && code !== "en") {
+              const status = code ? packs.rows[code]?.status : undefined
+              if (code && code !== "en" && status !== "available" && status !== "downloading") {
                 void packs.prepare(code)
               }
             }
