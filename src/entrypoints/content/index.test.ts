@@ -19,10 +19,15 @@ const bubble = vi.hoisted(() => ({
   mounts: 0,
   host: null as HTMLElement | null,
   container: null as HTMLElement | null,
+  failNextCreate: false,
 }))
 
 vi.mock("wxt/utils/content-script-ui/shadow-root", () => ({
   createShadowRootUi: async () => {
+    if (bubble.failNextCreate) {
+      bubble.failNextCreate = false
+      throw new Error("Transient UI mount failure")
+    }
     const host = document.createElement("nanogloss-bubble")
     const container = document.createElement("div")
     document.body.append(host)
@@ -88,6 +93,7 @@ beforeEach(() => {
   fakeBrowser.reset()
   bubble.mounted = false
   bubble.mounts = 0
+  bubble.failNextCreate = false
   selectionRect = rectAt(100, 100)
   document.body.innerHTML = "<p>Die maschinelle Übersetzung hat sich enorm verbessert.</p>"
   Range.prototype.getBoundingClientRect = () => selectionRect
@@ -183,6 +189,42 @@ describe("trigger gestures", () => {
 
     await dragSelect({ altKey: true })
     expect(document.querySelector("nanogloss-bubble")).not.toBeNull()
+  })
+
+  it("ignores right-click mouseup in auto mode so context menus are not covered", async () => {
+    await start({ triggerMode: "auto" })
+    selectParagraph()
+    mouse("mouseup", { button: 2 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bubble.mounted).toBe(false)
+  })
+
+  it.each(["dragstart", "blur"] as const)("cancels a pending long-press when %s interrupts the gesture", async (eventType) => {
+    await start({ triggerMode: "manual", triggerAlt: false, triggerLongPress: true, longPressDelay: 800 })
+    mouse("mousedown")
+    selectParagraph()
+    document.dispatchEvent(new Event("selectionchange"))
+
+    if (eventType === "blur") {
+      window.dispatchEvent(new Event("blur"))
+    }
+    else {
+      document.dispatchEvent(new Event("dragstart"))
+    }
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(bubble.mounted).toBe(false)
+  })
+
+  it("recovers on the next selection after a transient shadow-root creation failure", async () => {
+    await start({ triggerMode: "auto" })
+    bubble.failNextCreate = true
+
+    await dragSelect()
+    expect(bubble.mounted).toBe(false)
+
+    await dragSelect()
+    expect(bubble.mounted).toBe(true)
   })
 })
 

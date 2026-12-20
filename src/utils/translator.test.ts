@@ -12,14 +12,16 @@ import { destroyTranslators, detectLanguage, getTranslator, toTranslatorFailure 
  */
 
 const detect = vi.fn<(text: string) => Promise<Array<{ detectedLanguage: string, confidence: number }>>>()
+const createDetector = vi.fn<() => Promise<{ detect: typeof detect }>>()
 let availability: () => Promise<string> = async () => "available"
 
 beforeEach(() => {
   detect.mockReset()
+  createDetector.mockReset().mockResolvedValue({ detect })
   availability = async () => "available"
   vi.stubGlobal("LanguageDetector", {
     availability: () => availability(),
-    create: async () => ({ detect }),
+    create: () => createDetector(),
   })
 })
 
@@ -28,6 +30,24 @@ afterEach(() => {
 })
 
 describe("detectLanguage", () => {
+  it("skips creating a downloadable detector when user activation is inactive", async () => {
+    availability = async () => "downloadable"
+    const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, "userActivation")
+    Object.defineProperty(navigator, "userActivation", { value: { isActive: false }, configurable: true })
+    try {
+      await expect(detectLanguage("Hallo")).resolves.toBeNull()
+      expect(createDetector).not.toHaveBeenCalled()
+    }
+    finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, "userActivation", originalDescriptor)
+      }
+      else {
+        Reflect.deleteProperty(navigator, "userActivation")
+      }
+    }
+  })
+
   it("returns null when the browser has no LanguageDetector", async () => {
     vi.stubGlobal("LanguageDetector", undefined)
     await expect(detectLanguage("Hallo")).resolves.toBeNull()
@@ -95,6 +115,124 @@ describe("destroyTranslators", () => {
     await vi.advanceTimersByTimeAsync(400)
     await destroyed
     expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it("releases only the calling owner's translators without disturbing other owners", async () => {
+    const destroyJa = vi.fn<() => void>()
+    const destroyFr = vi.fn<() => void>()
+    vi.stubGlobal("Translator", {
+      availability: async () => "available",
+      create: async ({ targetLanguage }: { targetLanguage: string }) => ({
+        destroy: targetLanguage === "ja" ? destroyJa : destroyFr,
+      }),
+    })
+
+    const ownerJa = {}
+    const ownerFr = {}
+    await getTranslator({ sourceLanguage: "en", targetLanguage: "ja", owner: ownerJa })
+    await getTranslator({ sourceLanguage: "en", targetLanguage: "fr", owner: ownerFr })
+
+    await destroyTranslators(ownerJa)
+    expect(destroyJa).toHaveBeenCalledTimes(1)
+    expect(destroyFr).not.toHaveBeenCalled()
+
+    await destroyTranslators(ownerFr)
+    expect(destroyFr).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a shared pair alive until every owner releases it", async () => {
+    const destroy = vi.fn<() => void>()
+    const create = vi.fn<() => Promise<{ destroy: () => void }>>(async () => ({ destroy }))
+    vi.stubGlobal("Translator", {
+      availability: async () => "available",
+      create,
+    })
+
+    const ownerA = {}
+    const ownerB = {}
+    await getTranslator({ sourceLanguage: "en", targetLanguage: "es", owner: ownerA })
+    await getTranslator({ sourceLanguage: "en", targetLanguage: "es", owner: ownerB })
+    expect(create).toHaveBeenCalledTimes(1)
+
+    await destroyTranslators(ownerA)
+    expect(destroy).not.toHaveBeenCalled()
+
+    await destroyTranslators(ownerB)
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it("forwards download progress to concurrent callers sharing an in-flight download", async () => {
+    let emitProgress!: (event: { loaded: number, total: number }) => void
+    let finishCreate!: (translator: { destroy: () => void }) => void
+    type CreateOptions = { monitor?: (m: { addEventListener: (name: string, fn: (event: { loaded: number, total: number }) => void) => void }) => void }
+    const create = vi.fn<(options: CreateOptions) => Promise<{ destroy: () => void }>>(({ monitor }) => {
+      monitor?.({
+        addEventListener: (_name, fn) => {
+          emitProgress = fn
+        },
+      })
+      return new Promise<{ destroy: () => void }>((resolve) => {
+        finishCreate = resolve
+      })
+    })
+    vi.stubGlobal("Translator", {
+      availability: async () => "available",
+      create,
+    })
+
+    const ownerA = {}
+    const ownerB = {}
+    const progressA: number[] = []
+    const progressB: number[] = []
+
+    const first = getTranslator({ sourceLanguage: "en", targetLanguage: "ko", owner: ownerA, onDownloadProgress: p => progressA.push(p) })
+    emitProgress({ loaded: 40, total: 100 })
+
+    const second = getTranslator({ sourceLanguage: "en", targetLanguage: "ko", owner: ownerB, onDownloadProgress: p => progressB.push(p) })
+    emitProgress({ loaded: 80, total: 100 })
+
+    finishCreate({ destroy: () => {} })
+    await Promise.all([first, second])
+
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(progressA).toEqual([40, 80])
+    expect(progressB).toEqual([40, 80])
+
+    await destroyTranslators()
+  })
+
+  it("does not evict a newer cached translator when an older failed creation rejects late", async () => {
+    let rejectFirst!: (error: Error) => void
+    const secondTranslator = { destroy: vi.fn<() => void>() }
+    const create = vi.fn<() => Promise<{ destroy: () => void }>>()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        rejectFirst = reject
+      }))
+      .mockResolvedValueOnce(secondTranslator)
+
+    vi.stubGlobal("Translator", {
+      availability: async () => "available",
+      create,
+    })
+
+    const ownerA = {}
+    const ownerB = {}
+    const first = getTranslator({ sourceLanguage: "en", targetLanguage: "it", owner: ownerA })
+    // Detach the first attempt before it rejects, then start a second attempt for the same pair.
+    const releasedFirst = destroyTranslators(ownerA)
+    const second = await getTranslator({ sourceLanguage: "en", targetLanguage: "it", owner: ownerB })
+
+    rejectFirst(new Error("aborted"))
+    await expect(first).rejects.toThrow("aborted")
+    await releasedFirst
+
+    // The second entry must still be cached and returned without calling create() a third time.
+    const third = await getTranslator({ sourceLanguage: "en", targetLanguage: "it", owner: ownerB })
+    expect(third).toBe(second)
+    expect(create).toHaveBeenCalledTimes(2)
+
+    await destroyTranslators(ownerB)
+    expect(secondTranslator.destroy).toHaveBeenCalledTimes(1)
   })
 })
 

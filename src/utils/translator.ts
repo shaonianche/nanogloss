@@ -83,13 +83,22 @@ export function toTranslatorFailure(error: unknown, duringDownload = false): Tra
 /**
  * One translator per language pair is enough: the browser serialises translations
  * anyway, and creating one costs a language-pack download the first time.
+ *
+ * Each entry tracks which callers currently hold it (`owners`) so releasing one caller's
+ * translators (for example dismissing a bubble, or finishing one pack download) never destroys
+ * a pair another caller is still downloading or translating with.
  */
 interface CachedTranslator {
   sourceLanguage: string
   targetLanguage: string
   promise: Promise<Translator>
+  owners: Set<object>
+  progressListeners: Set<(percent: number) => void>
+  lastPercent: number | null
+  settled: boolean
 }
 
+const DEFAULT_OWNER = {}
 const cachedTranslators = new Map<string, CachedTranslator>()
 
 function pairKey(sourceLanguage: string, targetLanguage: string) {
@@ -101,6 +110,12 @@ export interface GetTranslatorOptions {
   targetLanguage: string
   /** Called with 0…100 while the language pack is being fetched. */
   onDownloadProgress?: (percent: number) => void
+  /**
+   * Caller token that owns a lease on this translator. Passing the same token to
+   * `destroyTranslators(owner)` releases only this caller's leases, leaving other callers'
+   * translators intact.
+   */
+  owner?: object
 }
 
 export async function getTranslator(options: GetTranslatorOptions): Promise<Translator> {
@@ -110,9 +125,32 @@ export async function getTranslator(options: GetTranslatorOptions): Promise<Tran
   }
 
   const key = pairKey(options.sourceLanguage, options.targetLanguage)
+  const owner = options.owner ?? DEFAULT_OWNER
   const existing = cachedTranslators.get(key)
   if (existing) {
+    existing.owners.add(owner)
+    if (options.onDownloadProgress && !existing.settled) {
+      if (existing.lastPercent !== null) {
+        options.onDownloadProgress(existing.lastPercent)
+      }
+      existing.progressListeners.add(options.onDownloadProgress)
+    }
     return existing.promise
+  }
+
+  const progressListeners = new Set<(percent: number) => void>()
+  if (options.onDownloadProgress) {
+    progressListeners.add(options.onDownloadProgress)
+  }
+
+  const entry: CachedTranslator = {
+    sourceLanguage: options.sourceLanguage,
+    targetLanguage: options.targetLanguage,
+    promise: undefined as unknown as Promise<Translator>,
+    owners: new Set([owner]),
+    progressListeners,
+    lastPercent: null,
+    settled: false,
   }
 
   const created = api
@@ -123,23 +161,39 @@ export async function getTranslator(options: GetTranslatorOptions): Promise<Tran
         monitor.addEventListener("downloadprogress", (event) => {
           const { loaded, total } = event
           const percent = total > 0 ? (loaded / total) * 100 : loaded * 100
-          options.onDownloadProgress?.(Math.min(100, Math.max(0, Math.round(percent))))
+          const rounded = Math.min(100, Math.max(0, Math.round(percent)))
+          entry.lastPercent = rounded
+          for (const listener of entry.progressListeners) {
+            listener(rounded)
+          }
         })
       },
     })
+    .then((translator) => {
+      entry.settled = true
+      entry.progressListeners.clear()
+      return translator
+    })
     .catch((error) => {
+      entry.settled = true
+      entry.progressListeners.clear()
       // Do not cache a failed creation: the next attempt (usually with a user gesture)
-      // should be able to try again.
-      cachedTranslators.delete(key)
+      // should be able to try again. Guard by identity so a late rejection never removes
+      // a newer entry created for the same pair.
+      if (cachedTranslators.get(key) === entry) {
+        cachedTranslators.delete(key)
+      }
       throw error
     })
 
-  cachedTranslators.set(key, { sourceLanguage: options.sourceLanguage, targetLanguage: options.targetLanguage, promise: created })
+  entry.promise = created
+  cachedTranslators.set(key, entry)
   return created
 }
 
 /**
- * Releases every translator, each one only after its language model has settled.
+ * Releases translators owned by `owner` (or every cached translator when `owner` is omitted),
+ * destroying each one only after no other owner holds it and its language model has settled.
  *
  * Chrome caps how many translators can exist at once, so callers release theirs as soon as they
  * are done. But `create()` can resolve before the model is fully installed, and destroying the
@@ -148,12 +202,25 @@ export async function getTranslator(options: GetTranslatorOptions): Promise<Tran
  * happened. A caller cannot know whether a download is in flight — the bubble is dismissed by
  * any click on the page — so the wait lives here, for every caller.
  *
- * The cache is emptied right away, so the next request creates its own translator. Resolves
- * once every translator is destroyed.
+ * Released entries leave the cache right away, so the next request creates its own translator.
+ * Resolves once every released translator is destroyed.
  */
-export async function destroyTranslators(): Promise<void> {
-  const released = [...cachedTranslators.values()]
-  cachedTranslators.clear()
+export async function destroyTranslators(owner?: object): Promise<void> {
+  const released: CachedTranslator[] = []
+
+  if (owner === undefined) {
+    released.push(...cachedTranslators.values())
+    cachedTranslators.clear()
+  }
+  else {
+    for (const [key, entry] of cachedTranslators) {
+      entry.owners.delete(owner)
+      if (entry.owners.size === 0) {
+        cachedTranslators.delete(key)
+        released.push(entry)
+      }
+    }
+  }
 
   await Promise.all(released.map(async ({ sourceLanguage, targetLanguage, promise }) => {
     try {
@@ -318,9 +385,20 @@ export async function detectLanguage(text: string, timeoutMs = 1000): Promise<st
     return null
   }
 
+  let timer: ReturnType<typeof setTimeout> | undefined
   const detected = (async () => {
     try {
-      if (await api.availability() === "unavailable") {
+      const availability = await api.availability()
+      if (availability === "unavailable") {
+        return null
+      }
+
+      // Without user activation Chrome leaves `create()` pending when the detector model still
+      // has to be downloaded. Bail out up front instead of caching a stuck promise and waiting
+      // out the full timeout on every subsequent selection.
+      const needsDownload = availability === "downloadable" || availability === "downloading"
+      const hasUserActivation = typeof navigator === "undefined" || (navigator.userActivation?.isActive ?? true)
+      if (!detectorPromise && needsDownload && !hasUserActivation) {
         return null
       }
 
@@ -341,10 +419,17 @@ export async function detectLanguage(text: string, timeoutMs = 1000): Promise<st
     }
   })()
 
-  return Promise.race([
-    detected,
-    new Promise<null>((resolve) => {
-      setTimeout(() => resolve(null), timeoutMs)
-    }),
-  ])
+  try {
+    return await Promise.race([
+      detected,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs)
+      }),
+    ])
+  }
+  finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+  }
 }
