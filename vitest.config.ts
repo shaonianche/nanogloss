@@ -14,6 +14,7 @@ export default defineConfig({
   test: {
     // `readSelection` reads `window.getSelection()` and the document, so the tests need a DOM.
     environment: "jsdom",
+    setupFiles: ["./vitest.setup.ts"],
     include: ["src/**/*.test.ts"],
     coverage: {
       // Report every source file, so one that no test imports shows up as uncovered.
