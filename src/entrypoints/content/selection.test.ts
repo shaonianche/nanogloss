@@ -65,6 +65,28 @@ describe("readSelection", () => {
       ],
     },
     {
+      name: "keeps inline code wrapped in inline elements as inline-code rather than block code",
+      html: '<p>Call <a href="/docs"><code>foo()</code></a> with <strong><code>--flag</code></strong> or <span><code>-f</code></span>.</p>',
+      expected: [
+        { kind: "text", text: "Call " },
+        { kind: "inline-code", text: "foo()" },
+        { kind: "text", text: " with " },
+        { kind: "inline-code", text: "--flag" },
+        { kind: "text", text: " or " },
+        { kind: "inline-code", text: "-f" },
+        { kind: "text", text: "." },
+      ],
+    },
+    {
+      name: "keeps inline code inside table cells as inline-code alongside prose columns",
+      html: "<table><tr><td><code>GET</code></td><td>Fetches a resource.</td></tr></table>",
+      selector: "tr",
+      expected: [
+        { kind: "inline-code", text: "GET" },
+        { kind: "text", text: "\nFetches a resource." },
+      ],
+    },
+    {
       name: "marks kbd, samp, var, translate=no, notranslate, and math as inline protected",
       html: '<p>Press <kbd>Esc</kbd> for <span translate="no">NanoGloss</span> and <span class="katex">O(n)</span>.</p>',
       expected: [

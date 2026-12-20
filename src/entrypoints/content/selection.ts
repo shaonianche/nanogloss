@@ -101,6 +101,14 @@ function isCodeContent(element: Element): boolean {
     return element.closest("pre") !== null
   }
 
+  // Only block containers (excluding table cells, where `<td><code>GET</code></td>` sits inline
+  // alongside prose columns) qualify as code-only blocks. Inline wrappers like
+  // `<a><code>foo</code></a>` or `<span><code>foo</code></span>` stay inline-code so they remain
+  // protected inside the translated sentence.
+  if (!BLOCK_TAGS.has(element.tagName) || element.tagName === "TD" || element.tagName === "TH") {
+    return false
+  }
+
   // `<p><code>a</code> <code>b</code></p>` is a code block, so the whitespace between the spans
   // belongs to the code too — otherwise it would survive as a whitespace-only "translatable" text.
   const children = Array.from(element.childNodes)
