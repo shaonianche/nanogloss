@@ -9,7 +9,8 @@
 - `pnpm lint` runs oxlint (`.oxlintrc.json`); warnings fail it, as they do in CI.
 - `pnpm test` runs Vitest (jsdom) over `src/**/*.test.ts`; `pnpm test:coverage` adds a coverage table.
 - Pushing a `v<version>` tag that matches `package.json` runs `.github/workflows/release.yml`, which
-  attaches the `pnpm zip` archive to a GitHub release. The store upload itself is manual.
+  attaches the `pnpm zip` archive to a GitHub release and submits the same archive to the Chrome
+  Web Store through the approval-gated `chrome-web-store` environment.
 - Chrome 138+ on desktop is required — the Translator API is Chrome-only.
 
 ## Design
@@ -107,11 +108,11 @@ its components, their variants and their tokens.
   `main.tsx`, the bubble on its container each time it mounts (so a change shows on the next
   bubble, not the open one). Prefer tokens over `dark:` classes so a surface has only one theme
   mechanism.
-- To drive the bubble from CDP, set a `Range` on the page and dispatch `mouseup` on `document`
-  (with `altKey: true` when the profile is in manual mode with `triggerAlt` on); use `Input.dispatchMouseEvent`
-  when the test needs a real user gesture. Scroll the target into view and let the scroll settle
-  first: the bubble is placed from the selection's box at that moment, and it is created by the
-  first trigger, so there is no `nanogloss-bubble` element to query before one.
+- The bubble mounts inside a closed shadow root and only reacts to trusted pointer and keyboard
+  events (`event.isTrusted`), so drive it from CDP with real input (`Input.dispatchMouseEvent` /
+  `Input.dispatchKeyEvent`, holding Alt when in manual mode with `triggerAlt` on). Scroll the
+  target into view and let the scroll settle first: the bubble is placed from the selection's box
+  at that moment, and it is created by the first trigger.
 - The welcome page (`src/entrypoints/welcome/`, opened once after installing) runs the content
   script's own `startSelectionTranslator` over its practice text, because content scripts do not
   run on extension pages. It passes the bubble's stylesheet in (`content/style.css?inline`), since
