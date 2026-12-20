@@ -12,24 +12,18 @@ function renameVarName(varName, fromPrefix, toPrefix) {
 }
 
 /**
- * Walk a declaration value and rewrite var(--from-...) references.
+ * Walk a declaration value and rewrite `--from-...` tokens inside `var(...)` references
+ * as well as bare property names (e.g. `transition-property: --tw-gradient-from`).
  */
 function rewriteValueVars(rawValue, fromPrefix, toPrefix) {
   const ast = valueParser(rawValue)
 
   const visit = (nodes) => {
     for (const node of nodes) {
-      if (node.type === "function") {
-        // Only transform var() references
-        if (node.value.toLowerCase() === "var" && node.nodes.length) {
-          // The first "word" inside var() is the custom property name
-          const first = node.nodes.find(n => n.type === "word")
-          if (first) {
-            const newName = renameVarName(first.value, fromPrefix, toPrefix)
-            first.value = newName
-          }
-        }
-        // Recurse into nested functions (calc(), color-mix(), etc.)
+      if (node.type === "word" && node.value.startsWith(fromPrefix)) {
+        node.value = renameVarName(node.value, fromPrefix, toPrefix)
+      }
+      else if (node.type === "function") {
         visit(node.nodes)
       }
     }
@@ -68,8 +62,8 @@ module.exports = (opts = {}) => {
           decl.prop = renameVarName(decl.prop, fromPrefix, toPrefix)
         }
 
-        // 2b) var(--tw-...) references inside values
-        if (decl.value && decl.value.includes("var(") && decl.value.includes(fromPrefix)) {
+        // 2b) var(--tw-...) references and bare --tw-* property names inside values
+        if (decl.value && decl.value.includes(fromPrefix)) {
           decl.value = rewriteValueVars(decl.value, fromPrefix, toPrefix)
         }
       })
