@@ -53,6 +53,17 @@ describe("inline placeholder protection", () => {
     ])
   })
 
+  it("keeps balanced parentheses inside URLs while stripping outer sentence punctuation", () => {
+    const segments = extractInlineLiterals([
+      { kind: "text", text: "(See https://en.wikipedia.org/wiki/Function_(mathematics).)" },
+    ])
+    expect(segments).toEqual([
+      { kind: "text", text: "(See " },
+      { kind: "inline-literal", text: "https://en.wikipedia.org/wiki/Function_(mathematics)" },
+      { kind: "text", text: ".)" },
+    ])
+  })
+
   it("masks inline code and literals and restores them in reordered translations", () => {
     const prepared = prepareTranslationInput([
       { kind: "text", text: "Run " },

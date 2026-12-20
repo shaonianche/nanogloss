@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest"
 import type { SelectionSegment } from "@/utils/segments"
 import { translatableText } from "@/utils/segments"
-import { readSelection } from "./selection"
+import { MAX_SELECTION_CHARACTERS, readSelection } from "./selection"
 
 /**
  * jsdom has no layout, so a range has no box and `readSelection` would treat every selection as
@@ -198,6 +198,30 @@ describe("readSelection", () => {
 
   it("ignores selections inside plaintext-only editable regions", () => {
     expect(readFixture('<div contenteditable="plaintext-only">Hello there</div>', "div", 1)).toBeNull()
+  })
+
+  it("ignores case-insensitive contenteditable regions while allowing nested contenteditable=false text", () => {
+    expect(readFixture('<div contenteditable="TRUE">Hello there</div>', "div", 1)).toBeNull()
+    expect(readFixture('<div contenteditable="true"><span contenteditable="false">Readable quote</span></div>', "span", 1)).toEqual([
+      { kind: "text", text: "Readable quote" },
+    ])
+  })
+
+  it("keeps <br> inside inline protected spans as one inline-literal segment", () => {
+    expect(readFixture('<p>Keep <span translate="no">LineA<br>LineB</span> verbatim.</p>', "p", 1)).toEqual([
+      { kind: "text", text: "Keep " },
+      { kind: "inline-literal", text: "LineA\nLineB" },
+      { kind: "text", text: " verbatim." },
+    ])
+  })
+
+  it("returns nothing when only a bare URL or template variable is selected", () => {
+    expect(readFixture("<p>https://example.com/docs</p>", "p", 1)).toBeNull()
+    expect(readFixture("<p>{{userName}}</p>", "p", 1)).toBeNull()
+  })
+
+  it("returns nothing when the selection exceeds the maximum character cap", () => {
+    expect(readFixture(`<p>${"a".repeat(MAX_SELECTION_CHARACTERS + 1)}</p>`, "p", 1)).toBeNull()
   })
 
   it("ignores a selection that ends inside an editable region", () => {

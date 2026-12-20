@@ -76,8 +76,59 @@ function selectParagraph() {
   selection.addRange(range)
 }
 
-function mouse(type: "mousedown" | "mouseup", init: MouseEventInit = {}, target: EventTarget = document) {
-  target.dispatchEvent(new MouseEvent(type, { button: 0, bubbles: true, composed: true, ...init }))
+const trustedEvents = new WeakSet<Event>()
+const originalAddEventListener = EventTarget.prototype.addEventListener
+const originalRemoveEventListener = EventTarget.prototype.removeEventListener
+const wrappedListeners = new WeakMap<EventListenerOrEventListenerObject, EventListener>()
+
+function installTrustedEventShim() {
+  EventTarget.prototype.addEventListener = function (type, listener, options) {
+    if (!listener) {
+      return
+    }
+    let wrapped = wrappedListeners.get(listener)
+    if (!wrapped) {
+      wrapped = function (this: unknown, event: Event) {
+        const delivered = trustedEvents.has(event)
+          ? new Proxy(event, {
+              get(target, prop) {
+                if (prop === "isTrusted") {
+                  return true
+                }
+                const value = Reflect.get(target, prop, target)
+                return typeof value === "function" ? value.bind(target) : value
+              },
+            })
+          : event
+        if (typeof listener === "function") {
+          listener.call(this, delivered)
+        }
+        else {
+          listener.handleEvent(delivered)
+        }
+      }
+      wrappedListeners.set(listener, wrapped)
+    }
+    originalAddEventListener.call(this, type, wrapped, options)
+  }
+
+  EventTarget.prototype.removeEventListener = function (type, listener, options) {
+    const wrapped = listener ? wrappedListeners.get(listener) : undefined
+    originalRemoveEventListener.call(this, type, wrapped ?? listener, options)
+  }
+}
+
+function restoreTrustedEventShim() {
+  EventTarget.prototype.addEventListener = originalAddEventListener
+  EventTarget.prototype.removeEventListener = originalRemoveEventListener
+}
+
+function mouse(type: "mousedown" | "mouseup", init: MouseEventInit = {}, target: EventTarget = document, trusted = true) {
+  const event = new MouseEvent(type, { button: 0, bubbles: true, composed: true, ...init })
+  if (trusted) {
+    trustedEvents.add(event)
+  }
+  target.dispatchEvent(event)
 }
 
 /** A drag over the paragraph: press, select, release. */
@@ -89,6 +140,7 @@ async function dragSelect(init: MouseEventInit = {}) {
 }
 
 beforeEach(() => {
+  installTrustedEventShim()
   vi.useFakeTimers()
   fakeBrowser.reset()
   bubble.mounted = false
@@ -108,6 +160,7 @@ beforeEach(() => {
 
 afterEach(() => {
   ctx.abort()
+  restoreTrustedEventShim()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -191,6 +244,14 @@ describe("trigger gestures", () => {
     expect(document.querySelector("nanogloss-bubble")).not.toBeNull()
   })
 
+  it("ignores untrusted synthetic mouseup events dispatched by page scripts", async () => {
+    await start({ triggerMode: "auto" })
+    selectParagraph()
+    mouse("mouseup", { altKey: true }, document, false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bubble.mounted).toBe(false)
+  })
+
   it("ignores right-click mouseup in auto mode so context menus are not covered", async () => {
     await start({ triggerMode: "auto" })
     selectParagraph()
@@ -246,7 +307,9 @@ describe("dismissal", () => {
   })
 
   it("closes the bubble on Escape", () => {
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+    trustedEvents.add(event)
+    document.dispatchEvent(event)
     expect(bubble.mounted).toBe(false)
   })
 })

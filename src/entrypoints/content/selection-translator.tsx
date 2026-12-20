@@ -118,6 +118,7 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
   function ensureUi(): Promise<ShadowRootContentScriptUi<Root>> {
     uiCreation ??= createShadowRootUi(ctx, {
       name: "nanogloss-bubble",
+      mode: "closed",
       position: "inline",
       anchor: "body",
       css: options.bubbleCss,
@@ -390,7 +391,7 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
   }
 
   ctx.addEventListener(document, "mousedown", (event) => {
-    if (event.button !== 0) {
+    if (!event.isTrusted || event.button !== 0) {
       return
     }
     // Every gesture starts with a press, so this is where a host's override is picked up.
@@ -430,7 +431,7 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
   })
 
   ctx.addEventListener(document, "mouseup", (event) => {
-    if (event.button !== 0) {
+    if (!event.isTrusted || event.button !== 0) {
       return
     }
     // A host's own buttons swallow the press but not the release (React Aria stops the first
@@ -482,6 +483,9 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
   })
 
   ctx.addEventListener(document, "keydown", (event) => {
+    if (!event.isTrusted) {
+      return
+    }
     if (event.key === "Escape") {
       hide()
       return

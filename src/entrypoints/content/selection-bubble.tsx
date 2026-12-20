@@ -137,22 +137,32 @@ function Prose({ text }: { text: string }) {
  */
 function SelectionPreview({ segments, lang }: { segments: SelectionSegment[], lang: string | undefined }) {
   const blocks: Array<{ kind: "code", text: string } | { kind: "paragraph", runs: TranslationRun[] }> = []
+  let breakBeforeNext = false
 
   for (const segment of segments) {
     if (segment.kind === "code") {
       blocks.push({ kind: "code", text: segment.text })
+      breakBeforeNext = false
       continue
     }
 
     const parts = segment.text.split(/\n+/)
     for (const [i, piece] of parts.entries()) {
+      if (i > 0) {
+        breakBeforeNext = true
+      }
+      if (piece === "") {
+        continue
+      }
+
       const last = blocks[blocks.length - 1]
-      if (i > 0 || !last || last.kind !== "paragraph") {
+      if (breakBeforeNext || !last || last.kind !== "paragraph") {
         if (piece.trim() !== "") {
           blocks.push({ kind: "paragraph", runs: [{ kind: segment.kind, text: piece }] })
+          breakBeforeNext = false
         }
       }
-      else if (piece !== "") {
+      else {
         last.runs.push({ kind: segment.kind, text: piece })
       }
     }

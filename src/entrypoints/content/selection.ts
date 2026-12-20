@@ -7,7 +7,7 @@
  * block instead (see `SelectionBubble`).
  */
 
-import { hasTranslatableProse, translatableText, type InlineProtectedKind, type SelectionSegment } from "@/utils/segments"
+import { extractInlineLiterals, hasTranslatableProse, translatableText, type InlineProtectedKind, type SelectionSegment } from "@/utils/segments"
 
 export interface SelectionSnapshot {
   /** The selection in order, so the bubble can render code as code. */
@@ -15,6 +15,11 @@ export interface SelectionSnapshot {
   /** The selection's box, for placing the bubble. */
   rect: DOMRect
 }
+
+/** Upper bound on selected text length so `Ctrl+A` on a huge page cannot freeze the tab. */
+export const MAX_SELECTION_CHARACTERS = 10_000
+/** Upper bound on DOM elements walked per selection before bailing out of `getComputedStyle`. */
+const MAX_VISITED_ELEMENTS = 5_000
 
 /** Elements whose text is code rather than prose. */
 const CODE_SELECTOR = "pre, code, kbd, samp, var"
@@ -50,15 +55,34 @@ const BLOCK_TAGS = new Set([
 
 /** Selections inside form controls or editable regions are not translated. */
 function isInsideEditableElement(node: Node | null): boolean {
+  if (document.designMode === "on") {
+    return true
+  }
+
   const element = node instanceof Element ? node : node?.parentElement
   if (!element) {
     return false
   }
 
-  return element.closest("input, textarea, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only'], [role='textbox']") !== null
+  if (element.closest("input, textarea, [role='textbox']") !== null) {
+    return true
+  }
+
+  // Real browsers compute `isContentEditable` with inheritance and case-insensitivity; jsdom
+  // leaves it `undefined`, so fall back to checking the nearest `[contenteditable]` ancestor.
+  if (element instanceof HTMLElement && typeof element.isContentEditable === "boolean") {
+    return element.isContentEditable
+  }
+
+  const editable = element.closest("[contenteditable]")
+  if (!editable) {
+    return false
+  }
+  const value = editable.getAttribute("contenteditable")?.toLowerCase() ?? ""
+  return value === "" || value === "true" || value === "plaintext-only"
 }
 
-/** Returns the selection split into translatable text and code, or `null` if it is too small. */
+/** Returns the selection split into translatable text and code, or `null` if it is too small or too large. */
 export function readSelection(minCharacters: number): SelectionSnapshot | null {
   const selection = window.getSelection()
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
@@ -79,9 +103,9 @@ export function readSelection(minCharacters: number): SelectionSnapshot | null {
   const segments = normalizeSegments(collectSegments(range))
   const text = translatableText(segments)
 
-  // Code-only selections do not open the bubble. When prose is present, the minimum
-  // character floor applies to the translatable text.
-  if (!hasTranslatableProse(segments) || text.length < minCharacters) {
+  // Code-only or literal-only selections (e.g. a bare URL or template token) do not open the
+  // bubble. When prose is present, enforce both the minimum floor and the runaway-selection cap.
+  if (!hasTranslatableProse(extractInlineLiterals(segments)) || text.length < minCharacters || text.length > MAX_SELECTION_CHARACTERS) {
     return null
   }
 
@@ -182,8 +206,15 @@ interface WalkContext {
   hidden: boolean
 }
 
+interface WalkBudget {
+  elements: number
+  chars: number
+  exceeded: boolean
+}
+
 function collectSegments(range: Range): SelectionSegment[] {
   const segments: SelectionSegment[] = []
+  const budget: WalkBudget = { elements: 0, chars: 0, exceeded: false }
   const root = range.commonAncestorContainer
 
   // The selection can sit entirely inside code, in which case the walk below never sees the
@@ -199,17 +230,24 @@ function collectSegments(range: Range): SelectionSegment[] {
   }
 
   if (root.nodeType === Node.TEXT_NODE) {
-    appendText(segments, context, selectedTextOf(range, root as Text))
+    const slice = selectedTextOf(range, root as Text)
+    if (slice.length > MAX_SELECTION_CHARACTERS) {
+      return []
+    }
+    appendText(segments, context, slice)
     return segments
   }
 
   for (const child of root.childNodes) {
+    if (budget.exceeded) {
+      return []
+    }
     if (range.intersectsNode(child)) {
-      visitRange(range, child, context, segments)
+      visitRange(range, child, context, segments, budget)
     }
   }
 
-  return segments
+  return budget.exceeded ? [] : segments
 }
 
 function preservesWhitespace(style: CSSStyleDeclaration): boolean {
@@ -220,15 +258,37 @@ function isInvisible(style: CSSStyleDeclaration): boolean {
   return style.visibility === "hidden" || style.visibility === "collapse"
 }
 
-function visitRange(range: Range, node: Node, context: WalkContext, segments: SelectionSegment[]): void {
+function visitRange(
+  range: Range,
+  node: Node,
+  context: WalkContext,
+  segments: SelectionSegment[],
+  budget: WalkBudget,
+): void {
+  if (budget.exceeded) {
+    return
+  }
+
   if (node.nodeType === Node.TEXT_NODE) {
     if (!context.hidden) {
-      appendText(segments, context, selectedTextOf(range, node as Text))
+      const slice = selectedTextOf(range, node as Text)
+      budget.chars += slice.length
+      if (budget.chars > MAX_SELECTION_CHARACTERS) {
+        budget.exceeded = true
+        return
+      }
+      appendText(segments, context, slice)
     }
     return
   }
 
   if (node.nodeType !== Node.ELEMENT_NODE) {
+    return
+  }
+
+  budget.elements += 1
+  if (budget.elements > MAX_VISITED_ELEMENTS) {
+    budget.exceeded = true
     return
   }
 
@@ -248,7 +308,7 @@ function visitRange(range: Range, node: Node, context: WalkContext, segments: Se
   const kind = context.code ? "code" : "text"
 
   if (element.tagName === "BR") {
-    appendRaw(segments, kind, "\n")
+    appendRaw(segments, context.code ? "code" : (context.inlineProtected ?? "text"), "\n")
     return
   }
 
@@ -265,8 +325,11 @@ function visitRange(range: Range, node: Node, context: WalkContext, segments: Se
     appendLineBreak(segments, kind)
   }
   for (const child of element.childNodes) {
+    if (budget.exceeded) {
+      return
+    }
     if (range.intersectsNode(child)) {
-      visitRange(range, child, childContext, segments)
+      visitRange(range, child, childContext, segments, budget)
     }
   }
   if (isBlock) {
