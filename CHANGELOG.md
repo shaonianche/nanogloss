@@ -23,7 +23,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Preserved inline `<code>` wrapped in inline elements (`<a>`, `<span>`, `<strong>`) and table cells (`<td>`, `<th>`) instead of dropping it as block code.
 - Scoped cached translator leases per caller so dismissing the bubble or completing one language-pack download does not destroy another caller's active translator; forwarded download progress to concurrent callers and guarded error eviction by entry identity.
 - Prevented `LanguageDetector.create()` from caching a permanently pending promise when downloadable without user activation, and cleared detection timeout timers on completion.
-- Hardened selection gestures: required trusted pointer/keyboard events, closed the bubble's shadow root, ignored non-primary `mouseup` buttons, cancelled gestures on `dragstart`/`blur`/`pointercancel`/`visibilitychange`, recovered from transient shadow-root creation errors, and capped runaway selections.
+- Restored real clicks and Enter presses on the bubble's buttons ("Download language pack", "Try again") by keeping its shadow root open; React Aria's shadow-DOM support needs to read the root off the event target.
+- Hardened selection gestures: required trusted pointer/keyboard events, ignored non-primary `mouseup` buttons, cancelled gestures on `dragstart`/`blur`/`pointercancel`/`visibilitychange`, recovered from transient shadow-root creation errors, and capped runaway selections.
 - Prevented language-pack list flicker during background refreshes, skipped redundant `prepare()` calls for already-ready packs, probed only the active target language on the welcome page, and added missing `aria-label` on the download progress bar.
 
 ## [0.1.0] - 2026-11-22
