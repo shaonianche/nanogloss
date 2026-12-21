@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
+The changes that follow the 0.1.0 release. The bubble's download and retry buttons were fixed
+for real clicks and key presses, but that fix has not yet been checked with a real pointer on a
+desktop Chrome.
+
 ### Added
 
 - Adaptive bubble width scaled to selection length (with a wider floor for selections containing code blocks).
