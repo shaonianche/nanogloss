@@ -86,10 +86,15 @@ its components, their variants and their tokens.
   styles an element inside the shadow root for the same reason.
 - React Aria ignores shadow DOM by default, so HeroUI buttons inside the bubble do not react to a
   real click or key press (a scripted `element.click()` still works, which hides the problem in
-  tests). The content script calls `enableShadowDOM()` from `react-stately/private/flags/flags`.
-  That flag is module state: `react-stately` in `package.json` must stay on the exact version
+  tests). The content script calls `enableShadowDOM()` from `react-stately/private/flags/flags`,
+  and that flag alone is not enough: the bubble's shadow root must stay `open`. The flag's helpers
+  read `event.target.shadowRoot`, `activeElement.shadowRoot` and `composedPath()[0]`, and a closed
+  root hides the first two, so the press is attributed to the host and the button still does
+  nothing — the case that shipped in 0.1.x and broke "Download language pack" and "Try again".
+  The flag is also module state: `react-stately` in `package.json` must stay on the exact version
   `react-aria` depends on, or the import resolves to a second copy and the flag is set on the
-  wrong one. Check with a real pointer (`Input.dispatchMouseEvent`) after bumping HeroUI.
+  wrong one. Check both with a real pointer (`Input.dispatchMouseEvent`) after bumping HeroUI or
+  WXT.
 - A page scroll does not dismiss the bubble: it follows the selection, re-placed once per frame.
   Scroll events inside the shadow root never reach `window`, so the bubble's own scrolling cannot
   trigger that repositioning, and the listener needs no extra guard.

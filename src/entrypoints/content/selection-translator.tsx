@@ -55,8 +55,9 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
   // ignores shadow DOM unless told otherwise: its press handling compares the event target
   // with `Node.contains()`, which does not cross the shadow boundary, so a real click or key
   // press on a bubble button did nothing — "Download language pack" and "Try again" could not
-  // be used. The flag is module state inside `react-stately`, so this import must resolve to
-  // the copy `react-aria` uses: `package.json` pins the exact version `react-aria` depends on.
+  // be used. Two things are needed together: this flag, which is module state inside
+  // `react-stately` (so this import must resolve to the copy `react-aria` uses, and `package.json`
+  // pins the exact version it depends on), and an `open` shadow root (see `ensureUi`).
   enableShadowDOM()
 
   const controller = createSelectionTranslationController()
@@ -118,7 +119,10 @@ export function startSelectionTranslator(ctx: ContentScriptContext, options: Sel
   function ensureUi(): Promise<ShadowRootContentScriptUi<Root>> {
     uiCreation ??= createShadowRootUi(ctx, {
       name: "nanogloss-bubble",
-      mode: "closed",
+      // Must stay `open`: `enableShadowDOM()` above reaches into the UI through `event.target`
+      // (and `activeElement`) `.shadowRoot`, plus `composedPath()`, and none of that crosses a
+      // closed root, so its buttons would go back to ignoring real presses.
+      mode: "open",
       position: "inline",
       anchor: "body",
       css: options.bubbleCss,
